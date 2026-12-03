@@ -1310,7 +1310,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
       *out_previous_suspend_count = 0;
     }
     WaitStarted();
-    DeferSuspendAndTerminate defer_signals;
     std::unique_lock lock(state_mutex_);
     // Check if thread has any suspend count (Windows allows resume even if
     // running)
@@ -1470,7 +1469,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
   }
 
   void WaitStarted() const {
-    DeferSuspendAndTerminate defer_signals;
     std::unique_lock lock(state_mutex_);
     state_signal_.wait(lock,
                        [this] { return state_ != State::kUninitialized; });
