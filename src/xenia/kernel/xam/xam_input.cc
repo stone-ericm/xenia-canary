@@ -229,10 +229,8 @@ dword_result_t XamInputRawState_entry(dword_t user_index, dword_t flags,
         user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
         &report);
     if (result == X_ERROR_SUCCESS) {
-      if (hidden_by_ui) {
-        // As XamInputGetState: the title sees an idle device, packet 0.
-        xe::hid::BuildWiredRawReport(X_INPUT_STATE{}, &report);
-      } else if (auto* xam_state = kernel_state()->xam_state()) {
+      (void)hidden_by_ui;
+      if (auto* xam_state = kernel_state()->xam_state()) {
         // As XamInputGetState: the buttons that closed XAM UI stay hidden
         // until they are released.
         xam_state->ui_input_filter().FilterRawReport(user_index, &report);
