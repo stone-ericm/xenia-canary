@@ -31,6 +31,7 @@
 #include <climits>
 #include <cstddef>
 #include <ctime>
+#include <deque>
 #include <optional>
 
 #include "logging.h"
@@ -1250,9 +1251,11 @@ class PosixCondition<Thread> final : public PosixConditionBase {
 
   void QueueUserCallback(std::function<void()> callback) {
     WaitStarted();
-    std::unique_lock lock(callback_mutex_);
-    user_callback_ = std::move(callback);
-    callback_pending_ = true;
+    {
+      std::lock_guard lock(callback_mutex_);
+      user_callbacks_.push_back(std::move(callback));
+      callback_pending_ = true;
+    }
     sigval value{};
     value.sival_ptr = this;
 #if XE_PLATFORM_ANDROID
@@ -1264,22 +1267,35 @@ class PosixCondition<Thread> final : public PosixConditionBase {
 #endif
   }
 
-  void CallUserCallback() {
-    std::unique_lock lock(callback_mutex_);
-    if (callback_pending_.exchange(false)) {
-      user_callback_();
+  // Runs the queued callbacks, oldest first, and returns whether there were
+  // any. Each runs without the lock held: it may queue another one, or exit
+  // the thread.
+  bool CallUserCallbacks() {
+    bool ran = false;
+    while (true) {
+      std::function<void()> callback;
+      {
+        std::lock_guard lock(callback_mutex_);
+        if (user_callbacks_.empty()) {
+          callback_pending_ = false;
+          return ran;
+        }
+        callback = std::move(user_callbacks_.front());
+        user_callbacks_.pop_front();
+      }
+      ran = true;
+      callback();
     }
   }
 
-  // Runs a callback that was queued while the thread wasn't alertable, and
-  // so wasn't run by the signal handler.
+  // Runs the callbacks that were queued while the thread wasn't alertable,
+  // and so weren't run by the signal handler.
   bool RunPendingUserCallback() {
     if (!callback_pending_) {
       return false;
     }
 
-    CallUserCallback();
-    return true;
+    return CallUserCallbacks();
   }
 
   bool Resume(uint32_t* out_previous_suspend_count = nullptr) {
@@ -1581,7 +1597,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
   mutable std::mutex state_mutex_;
   mutable std::mutex callback_mutex_;
   mutable std::condition_variable state_signal_;
-  std::function<void()> user_callback_;
+  std::deque<std::function<void()>> user_callbacks_;
   std::atomic<bool> callback_pending_ = false;
 #if XE_PLATFORM_ANDROID
   // Name accessible via name() on Android before API 26 which added
@@ -2083,8 +2099,9 @@ static void signal_handler(int signal, siginfo_t* info, void* context) {
       assert_not_null(info->si_value.sival_ptr);
       auto p_thread =
           static_cast<PosixCondition<Thread>*>(info->si_value.sival_ptr);
-      if (alertable_state_) {
-        p_thread->CallUserCallback();
+      // A signal whose callbacks have already run (by an earlier signal, or
+      // at a wait's start) doesn't end the wait.
+      if (alertable_state_ && p_thread->CallUserCallbacks()) {
         user_callback_ran_ = true;
       }
     } break;
