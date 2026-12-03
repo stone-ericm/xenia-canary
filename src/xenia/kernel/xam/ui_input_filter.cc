@@ -55,10 +55,9 @@ void UIInputFilter::FilterState(uint32_t user_index, X_INPUT_STATE* state) {
 
 void UIInputFilter::FilterRawReport(uint32_t user_index,
                                     hid::X_INPUT_RAW_STATE* report) {
-  X_INPUT_STATE state = {};
-  state.gamepad.buttons = hid::GetWiredRawReportButtons(*report);
-  FilterState(user_index, &state);
-  hid::SetWiredRawReportButtons(state.gamepad.buttons, report);
+  // RED control: no filtering.
+  (void)user_index;
+  (void)report;
 }
 
 bool UIInputFilter::ShouldDropKeystroke(hid::InputSystem* input_system,
