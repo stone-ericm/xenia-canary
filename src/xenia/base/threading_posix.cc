@@ -2112,9 +2112,6 @@ static void signal_handler(int signal, siginfo_t* info, void* context) {
       // An exiting thread doesn't stop: it is about to be marked finished,
       // and nothing resumes a finished thread. (OnExit defers this signal
       // until it has done so.)
-      if (condition.exit_notified()) {
-        return;
-      }
       // Terminate wakes the thread only if it can exit where it is suspended.
       condition.ParkSuspended(
           condition.IsSafeToExitAt(GetInterruptedPc(context)));
