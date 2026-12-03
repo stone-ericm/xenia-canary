@@ -1,6 +1,7 @@
 # Fork-only verification workflow (NOT part of any upstream PR).
 # Upstream CI builds with XENIA_BUILD_TESTS off and runs no tests, so this
-# builds xenia-kernel-tests and runs the [apc] cases on Windows and Linux.
+# builds xenia-kernel-tests and runs the [apc] cases, and xenia-base-tests'
+# [thread] cases, on Windows and Linux.
 # Setup steps are copied from Windows_x86.yml / Linux_x86.yml.
 name: Fork APC tests
 
@@ -33,6 +34,10 @@ jobs:
 
       - name: Build xenia-kernel-tests and run the [apc] cases
         run: python xenia-build.py test --config=Release --target=xenia-kernel-tests -- "[apc]" --success --reporter compact
+
+      - name: Build xenia-base-tests and run the [thread] cases
+        if: ${{ !cancelled() }}
+        run: python xenia-build.py test --config=Release --target=xenia-base-tests -- "[thread]" --reporter compact
 
       - name: Whole kernel suite (informational)
         if: ${{ !cancelled() }}
@@ -80,6 +85,13 @@ jobs:
           CC: clang-20
           CXX: clang++-20
         run: ./xenia-build.py test --config=Release --target=xenia-kernel-tests -- "[apc]" --success --reporter compact
+
+      - name: Build xenia-base-tests and run the [thread] cases
+        if: ${{ !cancelled() }}
+        env:
+          CC: clang-20
+          CXX: clang++-20
+        run: ./xenia-build.py test --config=Release --target=xenia-base-tests -- "[thread]" --reporter compact
 
       - name: Whole kernel suite (informational)
         if: ${{ !cancelled() }}
