@@ -30,6 +30,15 @@ using namespace std::chrono_literals;
 // callbacks and std::thread bodies records failures in atomics, and the main
 // thread asserts on them after joining or waiting.
 
+// Waits up to 5 s for `thread` to end. A thread that doesn't is stuck for good
+// (a deadlock), and destroying it would hang the test run, so this aborts.
+static void RequireThreadEnds(Thread* thread, const char* what) {
+  if (Wait(thread, false, 5s) != WaitResult::kSuccess) {
+    std::fprintf(stderr, "FATAL: %s: the thread is stuck\n", what);
+    std::abort();
+  }
+}
+
 // Helpers to wait on a predicate which do not depend on complex sync primitives
 template <class Clock, class Duration, class Predicate>
 bool spin_wait_until(
@@ -1121,6 +1130,75 @@ TEST_CASE("Test Suspending Thread", "[thread]") {
   REQUIRE(result == threading::WaitResult::kSuccess);
 }
 
+// Once a thread has exited (and been joined by the wait), it can't be
+// suspended, and nothing signals it: its id may already belong to another
+// thread.
+TEST_CASE("Test Suspending and Terminating an Exited Thread", "[thread]") {
+  Thread::CreationParameters params = {};
+  auto exited = Thread::Create(params, [] {});
+  REQUIRE(Wait(exited.get(), false, 1s) == WaitResult::kSuccess);
+
+  uint32_t suspend_count = 0xFFFFFFFF;
+  REQUIRE_FALSE(exited->Suspend(&suspend_count));
+  REQUIRE(suspend_count == 0);
+  // The failed suspend left no count behind. (Whether resuming an exited
+  // thread succeeds differs: ResumeThread does, with nothing to resume.)
+  suspend_count = 0xFFFFFFFF;
+  exited->Resume(&suspend_count);
+  REQUIRE(suspend_count == 0);
+
+  // A new thread often gets the exited one's pthread id. Terminating the
+  // exited thread from it must not end it.
+  std::atomic<bool> started = false;
+  std::atomic<bool> survived_terminate = false;
+  auto reused = Thread::Create(params, [&] {
+    started = true;
+    exited->Terminate(0);
+    survived_terminate = true;
+  });
+  REQUIRE(spin_wait_for(1s, [&] { return started.load(); }));
+  const bool same_id = reused->native_handle() == exited->native_handle();
+  RequireThreadEnds(reused.get(), "a thread with an exited thread's id");
+  if (same_id) {
+    REQUIRE(survived_terminate);
+  } else {
+    WARN("The new thread got another id: only the suspend part was tested.");
+  }
+}
+
+// One thread keeps resuming another while a third suspends and resumes both,
+// as pausing the emulator does. If the first stopped while holding the second
+// thread's lock (inside Resume), suspending the second would wait for it
+// forever. A stress test: without the fix it usually, not always, hangs.
+TEST_CASE("Test Suspending a Thread That Holds Another Thread's Lock",
+          "[thread]") {
+  std::atomic<bool> stop = false;
+  auto target = Thread::Create({}, [&] {
+    while (!stop) {
+      Sleep(1ms);
+    }
+  });
+  auto resumer = Thread::Create({}, [&] {
+    while (!stop) {
+      target->Resume();
+    }
+  });
+  std::atomic<uint32_t> rounds = 0;
+  auto pauser = Thread::Create({}, [&] {
+    for (; rounds < 2000; ++rounds) {
+      resumer->Suspend();
+      target->Suspend();
+      target->Resume();
+      resumer->Resume();
+    }
+  });
+  RequireThreadEnds(pauser.get(), "suspending while a lock is held");
+  stop = true;
+  RequireThreadEnds(resumer.get(), "the resuming thread");
+  RequireThreadEnds(target.get(), "the resumed thread");
+  REQUIRE(rounds == 2000);
+}
+
 TEST_CASE("Test Resuming Thread Created Suspended", "[thread]") {
   // Resume straight after creation, racing the new thread's startup, from
   // more threads than there are cores so the startup gets preempted.
@@ -1258,15 +1336,6 @@ TEST_CASE("Test Thread QueueUserCallback", "[thread]") {
 
   // TODO(bwrsandman): Test alertable wait returning kUserCallback by using IO
   // callbacks.
-}
-
-// Waits up to 5 s for `thread` to end. A thread that doesn't is stuck for good
-// (a deadlock), and destroying it would hang the test run, so this aborts.
-static void RequireThreadEnds(Thread* thread, const char* what) {
-  if (Wait(thread, false, 5s) != WaitResult::kSuccess) {
-    std::fprintf(stderr, "FATAL: %s: the thread is stuck\n", what);
-    std::abort();
-  }
 }
 
 // Callbacks queued while the thread isn't alertable all run at its next
