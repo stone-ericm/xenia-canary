@@ -1282,17 +1282,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
       user_callbacks_.push_back(std::move(callback));
       callback_pending_ = true;
     }
-    // The thread itself runs it at its next alertable wait.
-    if (IsCallingThread(this)) {
-      return;
-    }
-    // Signal it only while it can't have exited, as Terminate does: once it
-    // has, it may have been joined and its id reused.
-    DeferSuspendAndTerminate defer_signals;
-    std::lock_guard state_lock(state_mutex_);
-    if (state_ == State::kFinished) {
-      return;
-    }
     sigval value{};
     value.sival_ptr = this;
 #if XE_PLATFORM_ANDROID
@@ -1407,7 +1396,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
   }
 
   void Terminate(int exit_code) {
-    if (IsCallingThread(this)) {
+    if (pthread_self() == thread_) {
       pending_exit_code_ = exit_code;
       ExitCurrentThread();
     }
