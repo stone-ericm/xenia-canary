@@ -1250,23 +1250,9 @@ class PosixCondition<Thread> final : public PosixConditionBase {
 
   void QueueUserCallback(std::function<void()> callback) {
     WaitStarted();
-    {
-      std::unique_lock lock(callback_mutex_);
-      user_callback_ = std::move(callback);
-      callback_pending_ = true;
-    }
-    // Signal it only while it can't have exited, as Terminate does: once it
-    // has, it may have been joined and its id reused. The callback lock is
-    // released first: the callback runs under it, and may exit the thread,
-    // which takes the state lock. The current thread can't have exited, and
-    // may handle its own signal before sending returns, so it takes no lock.
-    std::unique_lock<std::mutex> state_lock;
-    if (pthread_self() != thread_) {
-      state_lock = std::unique_lock(state_mutex_);
-      if (state_ == State::kFinished) {
-        return;
-      }
-    }
+    std::unique_lock lock(callback_mutex_);
+    user_callback_ = std::move(callback);
+    callback_pending_ = true;
     sigval value{};
     value.sival_ptr = this;
 #if XE_PLATFORM_ANDROID
@@ -1333,18 +1319,15 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     bool is_current_thread = pthread_self() == thread_;
     bool already_suspended = false;
 
-    std::unique_lock lock(state_mutex_);
-    // An exited thread can't be suspended, and must stay marked as exited:
-    // Terminate and QueueUserCallback check that before signalling it.
-    if (state_ == State::kFinished) {
-      return false;
+    {
+      std::unique_lock lock(state_mutex_);
+      if (out_previous_suspend_count) {
+        *out_previous_suspend_count = suspend_count_;
+      }
+      already_suspended = (state_ == State::kSuspended);
+      state_ = State::kSuspended;
+      ++suspend_count_;
     }
-    if (out_previous_suspend_count) {
-      *out_previous_suspend_count = suspend_count_;
-    }
-    already_suspended = (state_ == State::kSuspended);
-    state_ = State::kSuspended;
-    ++suspend_count_;
 
     // If already suspended, just increment the count — don't send another
     // signal. A second pthread_kill while the thread is in sem_wait would
@@ -1355,7 +1338,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     }
 
     if (is_current_thread) {
-      lock.unlock();
       // Self-suspension: Instead of sending a signal, directly park. This
       // avoids the signal handler complexity for the self-suspend case. The
       // caller may hold host locks, so it doesn't exit from here.
@@ -1363,8 +1345,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
       return true;
     }
 
-    // Sent under the state lock, as in Terminate: the thread can't exit (and
-    // be joined) meanwhile.
     int result =
         pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend));
     return result == 0;
