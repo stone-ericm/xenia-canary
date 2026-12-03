@@ -224,10 +224,10 @@ dword_result_t XamInputRawState_entry(dword_t user_index, dword_t flags,
     // As XamInputGetState, checked before the device is read; and under the
     // lock the UI filter uses, so a dialog that closes during the read can't
     // make it return the buttons that closed it.
-    const bool hidden_by_ui = InputHiddenByUI();
     result = input_system->GetRawState(
         user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
         &report);
+    const bool hidden_by_ui = InputHiddenByUI();
     if (result == X_ERROR_SUCCESS) {
       if (hidden_by_ui) {
         // As XamInputGetState: the title sees an idle device, packet 0.
