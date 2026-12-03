@@ -1117,6 +1117,30 @@ TEST_CASE("Test Suspending Thread", "[thread]") {
   REQUIRE(result == threading::WaitResult::kSuccess);
 }
 
+// Once a thread has exited (and been joined by the wait), it can't be
+// suspended, and nothing signals it: its id may already belong to another
+// thread.
+TEST_CASE("Test Suspending and Queuing To an Exited Thread", "[thread]") {
+  Thread::CreationParameters params = {};
+  std::atomic<bool> callback_ran = false;
+  auto thread = threading::Thread::Create(params, [] {});
+  REQUIRE(threading::Wait(thread.get(), false, 1s) ==
+          threading::WaitResult::kSuccess);
+
+  uint32_t suspend_count = 0xFFFFFFFF;
+  REQUIRE_FALSE(thread->Suspend(&suspend_count));
+  REQUIRE(suspend_count == 0);
+  // The failed suspend left no count behind. (Whether resuming an exited
+  // thread succeeds differs: ResumeThread does, with nothing to resume.)
+  suspend_count = 0xFFFFFFFF;
+  thread->Resume(&suspend_count);
+  REQUIRE(suspend_count == 0);
+
+  thread->QueueUserCallback([&callback_ran] { callback_ran = true; });
+  Sleep(50ms);
+  REQUIRE_FALSE(callback_ran);
+}
+
 TEST_CASE("Test Resuming Thread Created Suspended", "[thread]") {
   // Resume straight after creation, racing the new thread's startup, from
   // more threads than there are cores so the startup gets preempted.
