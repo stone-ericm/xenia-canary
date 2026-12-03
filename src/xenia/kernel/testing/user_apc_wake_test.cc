@@ -243,6 +243,48 @@ TEST_CASE_METHOD(UserApcWakeTest,
   CHECK(Record(0x08) == 0xEF01);
 }
 
+// The wait above can pass without the wake if the waiter is held up for
+// 100 ms before KeDelayExecutionThread checks for queued APCs: the APC is
+// then delivered by that check. Here the waiter waits in XThread::Delay, the
+// host alertable wait behind that check, and delivers as
+// KeDelayExecutionThread does. Without the wake that wait runs out however
+// early or late the APC is queued, so the result doesn't depend on timing.
+TEST_CASE_METHOD(UserApcWakeTest,
+                 "a queued user APC ends the host alertable wait, whenever "
+                 "it is queued",
+                 "[kernel][apc]") {
+  std::atomic<int64_t> waited_ms{-1};
+  std::atomic<uint32_t> wait_status{0xFFFFFFFF};
+  std::atomic<uint32_t> delivered{0xFFFFFFFF};
+  std::atomic<uint32_t> inserted{0};
+  {
+    GuestThread waiter(kernel_state(), [&](cpu::ppc::PPCContext* ctx) {
+      const uint64_t interval = static_cast<uint64_t>(-2000ll * 10'000);
+      const auto t0 = std::chrono::steady_clock::now();
+      const uint32_t status = XThread::GetCurrentThread()->Delay(
+          /*processor_mode=*/1, /*alertable=*/1, interval);
+      waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - t0)
+                      .count();
+      wait_status = status;
+      if (status == X_STATUS_USER_APC) {
+        xboxkrnl::xeProcessUserApcs(ctx);
+      }
+      delivered = Delivered();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const uint32_t target = waiter.kthread();
+    GuestThread inserter(kernel_state(), [&](cpu::ppc::PPCContext* ctx) {
+      inserted = GuestInsert(ctx, target);
+    });
+  }
+  REQUIRE(inserted.load() == 1);
+  CHECK(wait_status.load() == X_STATUS_USER_APC);
+  CHECK(waited_ms.load() < 1000);
+  CHECK(delivered.load() == 1);
+  CHECK(Record(0x00) == 0x1234);
+}
+
 // The current thread is not woken: its next alertable wait delivers the APC
 // it queued itself. A self-wake would leave a host APC queued, which would
 // end the following alertable wait at once.
